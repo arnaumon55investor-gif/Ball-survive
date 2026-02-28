@@ -1,0 +1,755 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Button } from "@/components/ui/button";
+import { Trophy, Star, Medal, Play, List, Award } from "lucide-react";
+
+// Constants
+const CANVAS_WIDTH = 800;
+const CANVAS_HEIGHT = 600;
+const PLAYER_RADIUS = 20;
+const ENEMY_RADIUS = 15;
+const POWERUP_RADIUS = 12;
+const POWERUP_DURATION = 5000;
+const TRAIL_LENGTH = 15;
+
+// Colors
+const COLORS = {
+  player: '#00d4ff',
+  enemy: '#ff0044',
+  speed: '#00ff88',
+  slowdown: '#ff8800',
+  size: '#ffdd00',
+  shield: '#aa44ff',
+  clear: '#333333',
+  background: '#0a0a1a'
+};
+
+// Local Storage Keys
+const STORAGE_KEYS = {
+  bestScore: 'neonball_best_score',
+  topScores: 'neonball_top_scores',
+  totalTrophies: 'neonball_total_trophies',
+  achievements: 'neonball_achievements',
+  rainbowUnlocked: 'neonball_rainbow',
+  gamesPlayed: 'neonball_games_played',
+  deaths: 'neonball_deaths',
+  timesBeatenRecord: 'neonball_times_beaten_record'
+};
+
+// Achievement definitions
+const ACHIEVEMENT_DEFS = [
+  { id: 'play10', name: 'Jugador Dedicado', desc: 'Jugar 10 partidas' },
+  { id: 'level3', name: 'Nivel 3', desc: 'Llegar al nivel 3' },
+  { id: 'level5', name: 'Maestro', desc: 'Llegar al nivel 5' },
+  { id: 'die5', name: 'Perseverante', desc: 'Morir 5 veces' },
+  { id: 'allPowers', name: 'Coleccionista', desc: 'Conseguir todos los poderes en una partida' },
+  { id: 'beat3', name: 'Superación', desc: 'Superar tu récord 3 veces' },
+  { id: 'trophies100', name: 'Cazador de Trofeos', desc: 'Conseguir 100 trofeos acumulados' }
+];
+
+export default function Game() {
+  const canvasRef = useRef(null);
+  const gameRef = useRef(null);
+  const [screen, setScreen] = useState('menu'); // menu, game, scores, achievements
+  const [showRainbowUnlock, setShowRainbowUnlock] = useState(false);
+
+  // Load data from localStorage
+  const loadData = (key, defaultValue) => {
+    try {
+      const data = localStorage.getItem(key);
+      return data ? JSON.parse(data) : defaultValue;
+    } catch {
+      return defaultValue;
+    }
+  };
+
+  const saveData = (key, value) => {
+    localStorage.setItem(key, JSON.stringify(value));
+  };
+
+  // Game State
+  class GameState {
+    constructor() {
+      this.reset();
+      this.bestScore = loadData(STORAGE_KEYS.bestScore, 0);
+      this.totalTrophies = loadData(STORAGE_KEYS.totalTrophies, 0);
+      this.achievements = loadData(STORAGE_KEYS.achievements, {});
+      this.rainbowUnlocked = loadData(STORAGE_KEYS.rainbowUnlocked, false);
+      this.gamesPlayed = loadData(STORAGE_KEYS.gamesPlayed, 0);
+      this.deaths = loadData(STORAGE_KEYS.deaths, 0);
+      this.timesBeatenRecord = loadData(STORAGE_KEYS.timesBeatenRecord, 0);
+    }
+
+    reset() {
+      this.player = {
+        x: CANVAS_WIDTH / 2,
+        y: CANVAS_HEIGHT - 80,
+        radius: PLAYER_RADIUS,
+        color: COLORS.player,
+        baseColor: COLORS.player,
+        vx: 0,
+        vy: 0,
+        speed: 6,
+        trail: []
+      };
+      this.enemies = [];
+      this.powerups = [];
+      this.score = 0;
+      this.trophies = 0;
+      this.level = 1;
+      this.activePower = null;
+      this.powerEndTime = 0;
+      this.gameOver = false;
+      this.powersCollected = new Set();
+      this.lastEnemySpawn = 0;
+      this.lastPowerupSpawn = 0;
+      this.lastScoreTime = 0;
+      this.rainbowHue = 0;
+    }
+
+    checkAllAchievements() {
+      return ACHIEVEMENT_DEFS.every(a => this.achievements[a.id]);
+    }
+  }
+
+  // Start game
+  const startGame = () => {
+    setScreen('game');
+  };
+
+  // Game loop
+  useEffect(() => {
+    if (screen !== 'game') return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const state = new GameState();
+    gameRef.current = state;
+
+    // Increment games played
+    state.gamesPlayed++;
+    saveData(STORAGE_KEYS.gamesPlayed, state.gamesPlayed);
+
+    // Check play 10 achievement
+    if (state.gamesPlayed >= 10 && !state.achievements['play10']) {
+      state.achievements['play10'] = true;
+      saveData(STORAGE_KEYS.achievements, state.achievements);
+    }
+
+    // Input handling
+    const keys = {};
+    const handleKeyDown = (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    };
+    const handleKeyUp = (e) => {
+      keys[e.key.toLowerCase()] = false;
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    // Draw glow effect
+    const drawGlow = (x, y, radius, color, intensity = 1) => {
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius * 2.5);
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(0.3, color + 'aa');
+      gradient.addColorStop(0.6, color + '44');
+      gradient.addColorStop(1, 'transparent');
+      
+      ctx.beginPath();
+      ctx.arc(x, y, radius * 2.5 * intensity, 0, Math.PI * 2);
+      ctx.fillStyle = gradient;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 20;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    };
+
+    // Get rainbow color
+    const getRainbowColor = (hue) => {
+      return `hsl(${hue}, 100%, 60%)`;
+    };
+
+    // Draw trail
+    const drawTrail = (trail, color) => {
+      for (let i = 0; i < trail.length; i++) {
+        const point = trail[i];
+        const alpha = (i / trail.length) * 0.8;
+        const size = (i / trail.length) * state.player.radius * 0.8;
+        
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, size, 0, Math.PI * 2);
+        ctx.fillStyle = color + Math.floor(alpha * 255).toString(16).padStart(2, '0');
+        ctx.fill();
+      }
+    };
+
+    // Spawn enemy
+    const spawnEnemy = () => {
+      const baseSpeed = 2 + state.level * 0.5;
+      const speed = baseSpeed * (state.activePower === 'slowdown' ? 0.3 : 1);
+      
+      state.enemies.push({
+        x: Math.random() * (CANVAS_WIDTH - ENEMY_RADIUS * 2) + ENEMY_RADIUS,
+        y: -ENEMY_RADIUS,
+        radius: ENEMY_RADIUS,
+        speed: speed + Math.random() * 2
+      });
+    };
+
+    // Spawn powerup
+    const spawnPowerup = () => {
+      const types = ['speed', 'slowdown', 'size', 'shield', 'clear'];
+      const type = types[Math.floor(Math.random() * types.length)];
+      
+      state.powerups.push({
+        x: Math.random() * (CANVAS_WIDTH - POWERUP_RADIUS * 2) + POWERUP_RADIUS,
+        y: -POWERUP_RADIUS,
+        radius: POWERUP_RADIUS,
+        type: type,
+        speed: 2
+      });
+    };
+
+    // Check collision
+    const checkCollision = (a, b) => {
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      return distance < a.radius + b.radius;
+    };
+
+    // Apply powerup
+    const applyPowerup = (type) => {
+      state.activePower = type;
+      state.powerEndTime = Date.now() + POWERUP_DURATION;
+      state.powersCollected.add(type);
+
+      switch (type) {
+        case 'speed':
+          state.player.color = COLORS.speed;
+          state.player.speed = 10;
+          break;
+        case 'slowdown':
+          state.player.color = COLORS.slowdown;
+          state.enemies.forEach(e => e.speed *= 0.3);
+          break;
+        case 'size':
+          state.player.color = COLORS.size;
+          state.player.radius = PLAYER_RADIUS * 1.5;
+          break;
+        case 'shield':
+          state.player.color = COLORS.shield;
+          break;
+        case 'clear':
+          state.player.color = COLORS.clear;
+          state.enemies = [];
+          break;
+      }
+
+      // Check all powers achievement
+      if (state.powersCollected.size === 5 && !state.achievements['allPowers']) {
+        state.achievements['allPowers'] = true;
+        saveData(STORAGE_KEYS.achievements, state.achievements);
+      }
+    };
+
+    // Remove powerup effect
+    const removePowerEffect = () => {
+      state.player.speed = 6;
+      state.player.radius = PLAYER_RADIUS;
+      if (state.rainbowUnlocked) {
+        // Will be handled in render
+      } else {
+        state.player.color = COLORS.player;
+      }
+      state.activePower = null;
+    };
+
+    // End game
+    const endGame = () => {
+      state.gameOver = true;
+      state.deaths++;
+      saveData(STORAGE_KEYS.deaths, state.deaths);
+
+      // Update total trophies
+      state.totalTrophies += state.trophies;
+      saveData(STORAGE_KEYS.totalTrophies, state.totalTrophies);
+
+      // Check die 5 times achievement
+      if (state.deaths >= 5 && !state.achievements['die5']) {
+        state.achievements['die5'] = true;
+        saveData(STORAGE_KEYS.achievements, state.achievements);
+      }
+
+      // Check 100 trophies achievement
+      if (state.totalTrophies >= 100 && !state.achievements['trophies100']) {
+        state.achievements['trophies100'] = true;
+        saveData(STORAGE_KEYS.achievements, state.achievements);
+      }
+
+      // Check best score
+      if (state.score > state.bestScore) {
+        state.timesBeatenRecord++;
+        saveData(STORAGE_KEYS.timesBeatenRecord, state.timesBeatenRecord);
+        
+        state.bestScore = state.score;
+        saveData(STORAGE_KEYS.bestScore, state.bestScore);
+
+        // Check beat record 3 times achievement
+        if (state.timesBeatenRecord >= 3 && !state.achievements['beat3']) {
+          state.achievements['beat3'] = true;
+          saveData(STORAGE_KEYS.achievements, state.achievements);
+        }
+      }
+
+      // Update top scores
+      let topScores = loadData(STORAGE_KEYS.topScores, []);
+      topScores.push(state.score);
+      topScores.sort((a, b) => b - a);
+      topScores = topScores.slice(0, 10);
+      saveData(STORAGE_KEYS.topScores, topScores);
+
+      // Check rainbow unlock
+      if (state.checkAllAchievements() && !state.rainbowUnlocked) {
+        state.rainbowUnlocked = true;
+        saveData(STORAGE_KEYS.rainbowUnlocked, true);
+        setShowRainbowUnlock(true);
+        setTimeout(() => {
+          setShowRainbowUnlock(false);
+          setScreen('menu');
+        }, 3000);
+      } else {
+        setTimeout(() => setScreen('menu'), 1500);
+      }
+    };
+
+    // Game loop
+    let animationId;
+    const gameLoop = (timestamp) => {
+      if (state.gameOver) {
+        animationId = requestAnimationFrame(gameLoop);
+        return;
+      }
+
+      // Clear canvas
+      ctx.fillStyle = COLORS.background;
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+      // Draw background particles
+      for (let i = 0; i < 50; i++) {
+        const x = (timestamp * 0.01 + i * 100) % CANVAS_WIDTH;
+        const y = (timestamp * 0.02 + i * 50) % CANVAS_HEIGHT;
+        ctx.beginPath();
+        ctx.arc(x, y, 1, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff22';
+        ctx.fill();
+      }
+
+      // Update player position
+      const acceleration = 0.5;
+      const friction = 0.92;
+
+      if (keys['arrowleft'] || keys['a']) state.player.vx -= acceleration;
+      if (keys['arrowright'] || keys['d']) state.player.vx += acceleration;
+      if (keys['arrowup'] || keys['w']) state.player.vy -= acceleration;
+      if (keys['arrowdown'] || keys['s']) state.player.vy += acceleration;
+
+      state.player.vx *= friction;
+      state.player.vy *= friction;
+
+      const speedMultiplier = state.player.speed / 6;
+      state.player.x += state.player.vx * speedMultiplier;
+      state.player.y += state.player.vy * speedMultiplier;
+
+      // Clamp position
+      state.player.x = Math.max(state.player.radius, Math.min(CANVAS_WIDTH - state.player.radius, state.player.x));
+      state.player.y = Math.max(state.player.radius, Math.min(CANVAS_HEIGHT - state.player.radius, state.player.y));
+
+      // Update trail
+      if (Math.abs(state.player.vx) > 0.1 || Math.abs(state.player.vy) > 0.1) {
+        state.player.trail.push({ x: state.player.x, y: state.player.y });
+        if (state.player.trail.length > TRAIL_LENGTH) {
+          state.player.trail.shift();
+        }
+      }
+
+      // Spawn enemies
+      const spawnRate = Math.max(500, 2000 - state.level * 200);
+      if (timestamp - state.lastEnemySpawn > spawnRate) {
+        const count = Math.min(state.level, 5);
+        for (let i = 0; i < count; i++) {
+          setTimeout(() => spawnEnemy(), i * 100);
+        }
+        state.lastEnemySpawn = timestamp;
+      }
+
+      // Spawn powerups
+      if (timestamp - state.lastPowerupSpawn > 5000 + Math.random() * 5000) {
+        spawnPowerup();
+        state.lastPowerupSpawn = timestamp;
+      }
+
+      // Update enemies
+      state.enemies = state.enemies.filter(enemy => {
+        enemy.y += enemy.speed * (state.activePower === 'slowdown' ? 0.3 : 1);
+        
+        // Check collision with player
+        if (checkCollision(state.player, enemy)) {
+          if (state.activePower !== 'shield') {
+            endGame();
+            return false;
+          }
+        }
+        
+        return enemy.y < CANVAS_HEIGHT + enemy.radius;
+      });
+
+      // Update powerups
+      state.powerups = state.powerups.filter(powerup => {
+        powerup.y += powerup.speed;
+        
+        if (checkCollision(state.player, powerup)) {
+          applyPowerup(powerup.type);
+          return false;
+        }
+        
+        return powerup.y < CANVAS_HEIGHT + powerup.radius;
+      });
+
+      // Check powerup expiration
+      if (state.activePower && Date.now() > state.powerEndTime) {
+        removePowerEffect();
+      }
+
+      // Update score
+      if (timestamp - state.lastScoreTime > 1000) {
+        state.score++;
+        state.trophies = Math.floor(state.score / 10);
+        state.level = Math.floor(state.score / 20) + 1;
+        state.lastScoreTime = timestamp;
+
+        // Check level achievements
+        if (state.level >= 3 && !state.achievements['level3']) {
+          state.achievements['level3'] = true;
+          saveData(STORAGE_KEYS.achievements, state.achievements);
+        }
+        if (state.level >= 5 && !state.achievements['level5']) {
+          state.achievements['level5'] = true;
+          saveData(STORAGE_KEYS.achievements, state.achievements);
+        }
+      }
+
+      // Update rainbow hue
+      state.rainbowHue = (state.rainbowHue + 2) % 360;
+
+      // Get current player color
+      let playerColor = state.player.color;
+      if (state.rainbowUnlocked && !state.activePower) {
+        playerColor = getRainbowColor(state.rainbowHue);
+      }
+
+      // Draw trail
+      drawTrail(state.player.trail, playerColor);
+
+      // Draw enemies
+      state.enemies.forEach(enemy => {
+        drawGlow(enemy.x, enemy.y, enemy.radius, COLORS.enemy);
+      });
+
+      // Draw powerups
+      state.powerups.forEach(powerup => {
+        const color = COLORS[powerup.type];
+        drawGlow(powerup.x, powerup.y, powerup.radius, color, 1.2);
+        
+        // Pulsing effect
+        const pulse = Math.sin(timestamp * 0.01) * 0.2 + 1;
+        ctx.beginPath();
+        ctx.arc(powerup.x, powerup.y, powerup.radius * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      // Draw player
+      drawGlow(state.player.x, state.player.y, state.player.radius, playerColor);
+
+      // Draw shield indicator
+      if (state.activePower === 'shield') {
+        ctx.beginPath();
+        ctx.arc(state.player.x, state.player.y, state.player.radius + 10, 0, Math.PI * 2);
+        ctx.strokeStyle = COLORS.shield + '88';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // Draw UI
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 18px Arial';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Nivel: ${state.level}`, 20, 30);
+      ctx.fillText(`Puntos: ${state.score}`, 20, 55);
+      ctx.fillText(`Récord: ${state.bestScore}`, 20, 80);
+
+      ctx.textAlign = 'right';
+      ctx.fillText(`🏆 ${state.trophies}`, CANVAS_WIDTH - 20, 30);
+      ctx.fillText(`Total: ${state.totalTrophies + state.trophies}`, CANVAS_WIDTH - 20, 55);
+
+      // Draw power indicator
+      if (state.activePower) {
+        const timeLeft = Math.ceil((state.powerEndTime - Date.now()) / 1000);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = state.player.color;
+        ctx.fillText(`${state.activePower.toUpperCase()}: ${timeLeft}s`, CANVAS_WIDTH / 2, 30);
+      }
+
+      // Game over screen
+      if (state.gameOver) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+        
+        ctx.fillStyle = '#ff0044';
+        ctx.font = 'bold 48px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('GAME OVER', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 20);
+        
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '24px Arial';
+        ctx.fillText(`Puntos: ${state.score} | Trofeos: ${state.trophies}`, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 30);
+      }
+
+      animationId = requestAnimationFrame(gameLoop);
+    };
+
+    animationId = requestAnimationFrame(gameLoop);
+
+    return () => {
+      cancelAnimationFrame(animationId);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [screen]);
+
+  // Render menu
+  const renderMenu = () => {
+    const rainbowUnlocked = loadData(STORAGE_KEYS.rainbowUnlocked, false);
+    
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#0a0a1a] p-4">
+        <div className="text-center mb-12">
+          <h1 className="text-6xl font-black mb-4 bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 bg-clip-text text-transparent animate-pulse">
+            NEON BALL
+          </h1>
+          <p className="text-gray-400 text-lg">Esquiva las bolas rojas y sobrevive</p>
+          {rainbowUnlocked && (
+            <p className="text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-yellow-500 via-green-500 via-blue-500 to-purple-500 font-bold mt-2 animate-pulse">
+              ★ BOLA CAMBIANTE DESBLOQUEADA ★
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-4 w-full max-w-xs">
+          <Button 
+            onClick={startGame}
+            className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold py-6 text-xl rounded-xl shadow-lg shadow-cyan-500/30 transition-all hover:scale-105"
+          >
+            <Play className="mr-2 h-6 w-6" />
+            JUGAR
+          </Button>
+          
+          <Button 
+            onClick={() => setScreen('scores')}
+            variant="outline"
+            className="border-2 border-yellow-500/50 text-yellow-400 hover:bg-yellow-500/10 font-bold py-5 text-lg rounded-xl transition-all hover:scale-105"
+          >
+            <Trophy className="mr-2 h-5 w-5" />
+            TOP 10 RÉCORDS
+          </Button>
+          
+          <Button 
+            onClick={() => setScreen('achievements')}
+            variant="outline"
+            className="border-2 border-purple-500/50 text-purple-400 hover:bg-purple-500/10 font-bold py-5 text-lg rounded-xl transition-all hover:scale-105"
+          >
+            <Medal className="mr-2 h-5 w-5" />
+            LOGROS
+          </Button>
+        </div>
+
+        <div className="mt-12 text-gray-500 text-sm text-center">
+          <p>Controles: Flechas o WASD</p>
+          <p className="mt-1">Récord actual: {loadData(STORAGE_KEYS.bestScore, 0)} pts</p>
+        </div>
+      </div>
+    );
+  };
+
+  // Render scores
+  const renderScores = () => {
+    const topScores = loadData(STORAGE_KEYS.topScores, []);
+    
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#0a0a1a] p-4">
+        <h2 className="text-4xl font-bold text-yellow-400 mb-8 flex items-center gap-3">
+          <Trophy className="h-10 w-10" />
+          TOP 10 RÉCORDS
+        </h2>
+        
+        <div className="w-full max-w-md bg-gray-900/50 rounded-2xl p-6 border border-yellow-500/20">
+          {topScores.length === 0 ? (
+            <p className="text-gray-400 text-center py-8">Aún no hay récords. ¡Juega para establecer uno!</p>
+          ) : (
+            <div className="space-y-3">
+              {topScores.map((score, index) => (
+                <div 
+                  key={index}
+                  className={`flex items-center justify-between p-3 rounded-lg ${
+                    index === 0 ? 'bg-yellow-500/20 border border-yellow-500/40' :
+                    index === 1 ? 'bg-gray-400/20 border border-gray-400/40' :
+                    index === 2 ? 'bg-orange-700/20 border border-orange-700/40' :
+                    'bg-gray-800/50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <span className={`text-2xl font-bold ${
+                      index === 0 ? 'text-yellow-400' :
+                      index === 1 ? 'text-gray-300' :
+                      index === 2 ? 'text-orange-500' :
+                      'text-gray-500'
+                    }`}>
+                      #{index + 1}
+                    </span>
+                    {index < 3 && <Star className={`h-5 w-5 ${
+                      index === 0 ? 'text-yellow-400' :
+                      index === 1 ? 'text-gray-300' :
+                      'text-orange-500'
+                    }`} />}
+                  </div>
+                  <span className="text-xl font-bold text-white">{score} pts</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        
+        <Button 
+          onClick={() => setScreen('menu')}
+          variant="outline"
+          className="mt-8 border-gray-600 text-gray-300 hover:bg-gray-800"
+        >
+          Volver al menú
+        </Button>
+      </div>
+    );
+  };
+
+  // Render achievements
+  const renderAchievements = () => {
+    const achievements = loadData(STORAGE_KEYS.achievements, {});
+    const allCompleted = ACHIEVEMENT_DEFS.every(a => achievements[a.id]);
+    
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#0a0a1a] p-4">
+        <h2 className="text-4xl font-bold text-purple-400 mb-8 flex items-center gap-3">
+          <Award className="h-10 w-10" />
+          LOGROS
+        </h2>
+        
+        {allCompleted && (
+          <div className="mb-6 p-4 bg-gradient-to-r from-purple-500/20 to-pink-500/20 rounded-xl border border-purple-500/40 text-center">
+            <p className="text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-yellow-500 via-green-500 to-purple-500 font-bold text-lg animate-pulse">
+              ★ ¡TODOS LOS LOGROS COMPLETADOS! ★
+            </p>
+            <p className="text-purple-300 text-sm mt-1">Bola Cambiante Desbloqueada</p>
+          </div>
+        )}
+        
+        <div className="w-full max-w-md bg-gray-900/50 rounded-2xl p-6 border border-purple-500/20">
+          <div className="space-y-3">
+            {ACHIEVEMENT_DEFS.map((achievement) => {
+              const completed = achievements[achievement.id];
+              return (
+                <div 
+                  key={achievement.id}
+                  className={`flex items-center justify-between p-4 rounded-lg transition-all ${
+                    completed 
+                      ? 'bg-green-500/20 border border-green-500/40' 
+                      : 'bg-gray-800/50 border border-gray-700/40'
+                  }`}
+                >
+                  <div>
+                    <p className={`font-bold ${completed ? 'text-green-400' : 'text-gray-400'}`}>
+                      {achievement.name}
+                    </p>
+                    <p className="text-sm text-gray-500">{achievement.desc}</p>
+                  </div>
+                  <div className={`text-2xl ${completed ? 'text-green-400' : 'text-red-400'}`}>
+                    {completed ? '✔️' : '❌'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        
+        <p className="mt-4 text-gray-500 text-sm">
+          {Object.values(achievements).filter(Boolean).length} / {ACHIEVEMENT_DEFS.length} completados
+        </p>
+        
+        <Button 
+          onClick={() => setScreen('menu')}
+          variant="outline"
+          className="mt-6 border-gray-600 text-gray-300 hover:bg-gray-800"
+        >
+          Volver al menú
+        </Button>
+      </div>
+    );
+  };
+
+  // Rainbow unlock popup
+  const renderRainbowUnlock = () => (
+    <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50">
+      <div className="text-center p-8 rounded-2xl bg-gradient-to-br from-purple-900/50 to-pink-900/50 border border-purple-500/50">
+        <div className="text-6xl mb-4 animate-bounce">🌈</div>
+        <h2 className="text-3xl font-black bg-gradient-to-r from-red-500 via-yellow-500 via-green-500 via-blue-500 to-purple-500 bg-clip-text text-transparent mb-4">
+          ¡FELICIDADES!
+        </h2>
+        <p className="text-xl text-white mb-2">Has desbloqueado la</p>
+        <p className="text-2xl font-bold bg-gradient-to-r from-red-500 via-yellow-500 via-green-500 via-blue-500 to-purple-500 bg-clip-text text-transparent animate-pulse">
+          ★ BOLA CAMBIANTE ★
+        </p>
+        <p className="text-gray-400 mt-4">Tu bola ahora cambiará de color constantemente</p>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#0a0a1a]">
+      {showRainbowUnlock && renderRainbowUnlock()}
+      
+      {screen === 'menu' && renderMenu()}
+      {screen === 'scores' && renderScores()}
+      {screen === 'achievements' && renderAchievements()}
+      
+      {screen === 'game' && (
+        <div className="flex items-center justify-center min-h-screen p-4">
+          <canvas 
+            ref={canvasRef} 
+            width={CANVAS_WIDTH} 
+            height={CANVAS_HEIGHT}
+            className="border-2 border-cyan-500/30 rounded-xl shadow-2xl shadow-cyan-500/20"
+            style={{ maxWidth: '100%', height: 'auto' }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
